@@ -152,6 +152,31 @@ function FileTree({ nodes, selectedPath, onSelect }) {
 }
 
 function App() {
+  const [user, setUser] = useState(() => {
+    try {
+      const stored = localStorage.getItem('user')
+      if (stored) {
+        return JSON.parse(stored)
+      }
+    } catch {}
+    return { name: 'Local User', email: '' }
+  })
+  const [authToken, setAuthToken] = useState(() => localStorage.getItem('authToken') || '')
+  const [authError, setAuthError] = useState('')
+  const [authLoading, setAuthLoading] = useState(false)
+  const [authMode, setAuthMode] = useState('login') // 'login' | 'signup'
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authName, setAuthName] = useState('')
+  const [lastSignedInUser, setLastSignedInUser] = useState(() => {
+    try {
+      const stored = localStorage.getItem('lastSignedInUser')
+      if (stored) {
+        return JSON.parse(stored)
+      }
+    } catch {}
+    return null
+  })
   const [tree, setTree] = useState([])
   const [selectedNode, setSelectedNode] = useState(null)
   const [code, setCode] = useState('')
@@ -163,8 +188,12 @@ function App() {
   const [htmlPreview, setHtmlPreview] = useState('')
   const [debugAdvice, setDebugAdvice] = useState('AI debug suggestions will appear here when an error happens.')
   const [codeExplanation, setCodeExplanation] = useState('Code explanation will appear here.')
+  const [explainInput, setExplainInput] = useState('')
+  const [explainLang, setExplainLang] = useState(language)
   const [isRunning, setIsRunning] = useState(false)
   const [isDebugging, setIsDebugging] = useState(false)
+  const [autosaveEnabled, setAutosaveEnabled] = useState(true)
+  const [autosaveIntervalMs, setAutosaveIntervalMs] = useState(5000)
   const [isExplaining, setIsExplaining] = useState(false)
   const [activeMenu, setActiveMenu] = useState('File')
   const [voiceSupported, setVoiceSupported] = useState(false)
@@ -174,13 +203,196 @@ function App() {
   const [voiceAssistantReply, setVoiceAssistantReply] = useState('Voice assistant responses will appear here.')
   const [voiceLocale, setVoiceLocale] = useState('hi-IN')
   const [micPermission, setMicPermission] = useState('unknown')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [commandQuery, setCommandQuery] = useState('')
 
   const recognitionRef = useRef(null)
+  const lastSavedContentRef = useRef('')
+  const autosaveTimerRef = useRef(null)
+  const codeEditorRef = useRef(null)
+  const commandInputRef = useRef(null)
+  const [theme, setTheme] = useState(localStorage.getItem('theme') || 'dark')
+
+  const snippets = [
+    { id: 'for-loop-js', title: 'For loop (JS)', lang: 'javascript', code: 'for (let i = 0; i < 10; i++) { console.log(i) }' },
+    { id: 'react-fn', title: 'React Function Component', lang: 'jsx', code: "export default function MyComponent() {\n  return <div>Hello</div>\n}" },
+  ]
 
   const lineCount = useMemo(() => Math.max(code.split('\n').length, 1), [code])
 
+  const menuActions = useMemo(
+    () => ({
+      File: [
+        { label: 'New File', onClick: () => handleCreate('file'), shortcut: 'Ctrl+N' },
+        { label: 'New Folder', onClick: () => handleCreate('folder') },
+        { label: 'Save', onClick: saveCurrentFile, disabled: !selectedNode || selectedNode.type !== 'file', shortcut: 'Ctrl+S' },
+        { label: 'Delete', onClick: handleDelete, disabled: !selectedNode, shortcut: 'Del' },
+        { label: 'Refresh Explorer', onClick: fetchTree, shortcut: 'Ctrl+R' },
+      ],
+      Edit: [
+        { label: 'Save Current File', onClick: saveCurrentFile, disabled: !selectedNode || selectedNode.type !== 'file', shortcut: 'Ctrl+S' },
+      ],
+      Selection: [
+        { label: 'Refresh Explorer', onClick: fetchTree, shortcut: 'Ctrl+R' },
+      ],
+      View: [
+        { label: 'Toggle Theme', onClick: () => setTheme(theme === 'dark' ? 'light' : 'dark'), shortcut: 'Ctrl+Shift+L' },
+      ],
+      Go: [
+        { label: 'Reload Tree', onClick: fetchTree, shortcut: 'Ctrl+R' },
+      ],
+      Run: [
+        { label: isRunning ? 'Running...' : 'Run Code', onClick: runCode, disabled: isRunning, shortcut: 'Ctrl+Enter' },
+      ],
+      Terminal: [
+        { label: isRunning ? 'Running...' : 'Run Code', onClick: runCode, disabled: isRunning, shortcut: 'Ctrl+Enter' },
+      ],
+      Logout: [
+        { label: 'Logout (sign out)', onClick: handleLogout, shortcut: 'Ctrl+Shift+Q' },
+      ],
+    }),
+    [selectedNode, isRunning, theme],
+  )
+
+  const commandItems = useMemo(() =>
+    Object.entries(menuActions).flatMap(([menuName, actions]) =>
+      actions.map((action) => ({
+        menu: menuName,
+        label: action.label,
+        shortcut: action.shortcut,
+        disabled: action.disabled,
+        onClick: action.onClick,
+      })),
+    ),
+  [menuActions])
+
+  const filteredCommands = useMemo(() => {
+    const query = commandQuery.trim().toLowerCase()
+    if (!query) return commandItems
+    return commandItems.filter((cmd) =>
+      cmd.label.toLowerCase().includes(query) || cmd.menu.toLowerCase().includes(query),
+    )
+  }, [commandItems, commandQuery])
+
+  useEffect(() => {
+    try {
+      if (authToken) {
+        localStorage.setItem('authToken', authToken)
+      } else {
+        localStorage.removeItem('authToken')
+      }
+    } catch {}
+  }, [authToken])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('user', JSON.stringify(user))
+    } catch {}
+  }, [user])
+
+  async function apiRequest(url, options = {}) {
+    const headers = new Headers(options.headers || {})
+
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`)
+    }
+
+    const response = await fetch(url, { ...options, headers })
+
+    if (response.status === 401) {
+      throw new Error('Authentication required')
+    }
+
+    return response
+  }
+
+  async function handleLogout() {
+    const lastUser = user?.email
+      ? { name: user.name || 'Local User', email: user.email }
+      : lastSignedInUser
+    if (lastUser) {
+      setLastSignedInUser(lastUser)
+      try { localStorage.setItem('lastSignedInUser', JSON.stringify(lastUser)) } catch {}
+    }
+
+    setAuthMode('login')
+    setAuthEmail('')
+    setAuthPassword('')
+    setAuthName('')
+    setAuthToken('')
+    setUser({ name: 'Local User', email: '' })
+    setTree([])
+    setSelectedNode(null)
+    setCode('')
+    setLanguage('javascript')
+    setActiveMenu('File')
+    setStatus('Signed out')
+    setOutput('Program output will appear here.')
+    setExecutionInput('')
+    setHtmlPreview('')
+    setDebugAdvice('AI debug suggestions will appear here when an error happens.')
+    setCodeExplanation('Code explanation will appear here.')
+    setExplainInput('')
+    setExplainLang('javascript')
+    setVoiceTranscript('No voice command captured yet.')
+    setVoiceAssistantReply('Voice assistant responses will appear here.')
+    setIsRunning(false)
+    setIsDebugging(false)
+    setIsExplaining(false)
+    try {
+      localStorage.removeItem('authToken')
+      localStorage.removeItem('user')
+    } catch {}
+  }
+
+  async function handleAuthSubmit() {
+    setAuthError('')
+    setAuthLoading(true)
+    try {
+      const endpoint = authMode === 'signup' ? '/api/auth/signup' : '/api/auth/login'
+      const payload = { email: authEmail, password: authPassword }
+      if (authMode === 'signup') {
+        payload.name = authName || authEmail
+      }
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+
+      const text = await response.text()
+      const data = text ? JSON.parse(text) : {}
+
+      if (!response.ok) {
+        throw new Error(data.error || `Authentication failed (status ${response.status})`)
+      }
+
+      setAuthToken(data.token)
+      setUser({
+        name: data.user?.name || authEmail,
+        email: data.user?.email || authEmail,
+        picture: '',
+      })
+      const lastUser = {
+        name: data.user?.name || authName || authEmail,
+        email: data.user?.email || authEmail,
+      }
+      setLastSignedInUser(lastUser)
+      try { localStorage.setItem('lastSignedInUser', JSON.stringify(lastUser)) } catch {}
+      setStatus('Signed in')
+      await fetchTree()
+    } catch (error) {
+      setAuthError(error.message)
+      setStatus(error.message)
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
   async function fetchTree() {
-    const response = await fetch('/api/files')
+    const response = await apiRequest('/api/files')
     const data = await response.json()
 
     if (!response.ok) {
@@ -191,7 +403,7 @@ function App() {
   }
 
   async function openFile(pathValue) {
-    const response = await fetch(`/api/file-content?path=${encodeURIComponent(pathValue)}`)
+    const response = await apiRequest(`/api/file-content?path=${encodeURIComponent(pathValue)}`)
     const data = await response.json()
 
     if (!response.ok) {
@@ -243,7 +455,7 @@ function App() {
 
       const fullPath = joinPath(baseFolder, finalName)
 
-      const response = await fetch('/api/files', {
+      const response = await apiRequest('/api/files', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: fullPath, type, content: '' }),
@@ -273,7 +485,7 @@ function App() {
     }
 
     try {
-      const response = await fetch(`/api/files?path=${encodeURIComponent(selectedNode.path)}`, {
+      const response = await apiRequest(`/api/files?path=${encodeURIComponent(selectedNode.path)}`, {
         method: 'DELETE',
       })
       const data = await response.json()
@@ -301,7 +513,20 @@ function App() {
     }
 
     try {
-      const response = await fetch('/api/file-content', {
+      // Create a snapshot of the previous saved content for undo-safe history
+      if (lastSavedContentRef.current && lastSavedContentRef.current !== code) {
+        try {
+          await fetch('/api/snapshots', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: selectedNode.path, content: lastSavedContentRef.current }),
+          })
+        } catch (e) {
+          // non-fatal: snapshot failure shouldn't block save
+        }
+      }
+
+      const response = await apiRequest('/api/file-content', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: selectedNode.path, content: code }),
@@ -313,10 +538,40 @@ function App() {
       }
 
       setStatus(`Saved: ${selectedNode.path}`)
+      lastSavedContentRef.current = code
     } catch (error) {
       setStatus(error.message)
     }
   }
+
+  // Autosave effect
+  useEffect(() => {
+    if (!autosaveEnabled) {
+      if (autosaveTimerRef.current) {
+        clearInterval(autosaveTimerRef.current)
+        autosaveTimerRef.current = null
+      }
+      return
+    }
+
+    // clear any existing timer then set new
+    if (autosaveTimerRef.current) {
+      clearInterval(autosaveTimerRef.current)
+    }
+
+    autosaveTimerRef.current = setInterval(() => {
+      if (selectedNode?.type === 'file' && code !== lastSavedContentRef.current) {
+        saveCurrentFile()
+      }
+    }, autosaveIntervalMs)
+
+    return () => {
+      if (autosaveTimerRef.current) {
+        clearInterval(autosaveTimerRef.current)
+        autosaveTimerRef.current = null
+      }
+    }
+  }, [autosaveEnabled, autosaveIntervalMs, selectedNode, code])
 
   async function runCode() {
     if (language === 'html') {
@@ -330,7 +585,7 @@ function App() {
     setIsRunning(true)
 
     try {
-      const response = await fetch('/api/run', {
+      const response = await apiRequest('/api/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ language, code, stdin: executionInput }),
@@ -362,7 +617,7 @@ function App() {
     setIsDebugging(true)
 
     try {
-      const response = await fetch('/api/debug', {
+      const response = await apiRequest('/api/debug', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -391,10 +646,13 @@ function App() {
     setIsExplaining(true)
 
     try {
-      const response = await fetch('/api/explain', {
+      const payloadCode = explainInput && explainInput.trim() ? explainInput : code
+      const payloadLanguage = explainLang || language
+
+      const response = await apiRequest('/api/explain', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ language, code }),
+        body: JSON.stringify({ language: payloadLanguage, code: payloadCode }),
       })
       const data = await response.json()
 
@@ -434,7 +692,7 @@ function App() {
 
     async function askAssistant(message) {
       try {
-        const response = await fetch('/api/assistant', {
+        const response = await apiRequest('/api/assistant', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message, language, code }),
@@ -641,11 +899,16 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (!authToken) {
+      setStatus('Sign in to load workspace.')
+      return
+    }
+
     async function bootstrap() {
       try {
         await fetchTree()
 
-        const response = await fetch('/api/languages')
+        const response = await apiRequest('/api/languages')
         const data = await response.json()
 
         if (response.ok && Array.isArray(data.languages)) {
@@ -684,7 +947,15 @@ function App() {
     }
 
     bootstrap()
-  }, [])
+  }, [authToken])
+
+  useEffect(() => {
+    // apply theme on mount/change
+    try {
+      document.body.classList.toggle('light', theme === 'light')
+      localStorage.setItem('theme', theme)
+    } catch {}
+  }, [theme])
 
   useEffect(() => {
     return () => {
@@ -694,6 +965,132 @@ function App() {
     }
   }, [])
 
+  useEffect(() => {
+    function onKeyDown(event) {
+      const key = event.key.toLowerCase()
+
+      if (event.ctrlKey && event.shiftKey && key === 'p') {
+        event.preventDefault()
+        setCommandPaletteOpen(true)
+        setMenuOpen(false)
+        return
+      }
+
+      if (event.ctrlKey && !event.shiftKey && key === 's') {
+        event.preventDefault()
+        saveCurrentFile()
+        return
+      }
+
+      if (event.ctrlKey && !event.shiftKey && key === 'enter') {
+        event.preventDefault()
+        runCode()
+        return
+      }
+
+      if (event.ctrlKey && event.shiftKey && key === 'q') {
+        event.preventDefault()
+        handleLogout()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [saveCurrentFile, runCode, handleLogout])
+
+  useEffect(() => {
+    if (commandPaletteOpen && commandInputRef.current) {
+      setTimeout(() => {
+        try { commandInputRef.current.focus() } catch {}
+      }, 10)
+    }
+  }, [commandPaletteOpen])
+
+  
+
+  if (!authToken) {
+    return (
+      <div className="app-shell">
+        <header className="window-bar">
+          <div className="brand-mark" aria-hidden="true">
+            <span className="bolt">AI</span>
+          </div>
+          <h1>AI-Powered Coding IDE</h1>
+          <span className="menu-item" aria-live="polite">{status}</span>
+        </header>
+
+        <section className="glass-card" style={{ padding: '18px', maxWidth: 520, margin: '0 auto', width: '100%' }}>
+          <h2 style={{ marginTop: 0 }}>Sign in or Sign up</h2>
+          {lastSignedInUser ? (
+            <p style={{ margin: '6px 0', color: '#b8c3e0' }}>
+              Last signed in as <strong>{lastSignedInUser.name || 'User'}</strong>
+              {lastSignedInUser.email ? ` (${lastSignedInUser.email})` : ''}
+            </p>
+          ) : null}
+          <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>
+            <button
+              type="button"
+              className={`menu-item ${authMode === 'login' ? 'active' : ''}`}
+              onClick={() => setAuthMode('login')}
+            >Login</button>
+            <button
+              type="button"
+              className={`menu-item ${authMode === 'signup' ? 'active' : ''}`}
+              onClick={() => setAuthMode('signup')}
+            >Sign Up</button>
+          </div>
+
+          {authMode === 'signup' ? (
+            <label className="input-label">Name
+              <input
+                className="code-input"
+                style={{ width: '100%', marginTop: 4, marginBottom: 8 }}
+                value={authName}
+                onChange={(e) => setAuthName(e.target.value)}
+                placeholder="Your name"
+              />
+            </label>
+          ) : null}
+
+          <label className="input-label">Email
+            <input
+              className="code-input"
+              style={{ width: '100%', marginTop: 4, marginBottom: 8 }}
+              value={authEmail}
+              onChange={(e) => setAuthEmail(e.target.value)}
+              placeholder="you@example.com"
+              type="email"
+              autoComplete="email"
+            />
+          </label>
+
+          <label className="input-label">Password
+            <input
+              className="code-input"
+              style={{ width: '100%', marginTop: 4, marginBottom: 8 }}
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              placeholder="Minimum 6 characters"
+              type="password"
+              autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+            />
+          </label>
+
+          <button
+            type="button"
+            className="menu-item"
+            disabled={authLoading}
+            onClick={handleAuthSubmit}
+          >
+            {authLoading ? 'Working...' : authMode === 'signup' ? 'Create account' : 'Login'}
+          </button>
+
+          {authError ? <p style={{ color: '#ffb4b4' }}>{authError}</p> : null}
+        </section>
+      </div>
+    )
+  }
+
   return (
     <div className="app-shell">
       <header className="window-bar">
@@ -702,19 +1099,54 @@ function App() {
         </div>
         <h1>AI-Powered Coding IDE</h1>
 
+        <div className="user-pill" title={user.email}>
+          {user.picture ? <img src={user.picture} alt={user.name} className="user-avatar" /> : <span>{user.name?.[0] || 'U'}</span>}
+          <span>{user.name}</span>
+        </div>
+
         <nav className="menu-strip" aria-label="Main menu">
           {menuItems.map((item) => (
             <button
               key={item}
               type="button"
               className={`menu-item ${activeMenu === item ? 'active' : ''}`}
-              onClick={() => setActiveMenu(item)}
+              onClick={() => {
+                const isSame = activeMenu === item
+                setActiveMenu(item)
+                setMenuOpen(isSame ? !menuOpen : true)
+              }}
             >
               {item}
             </button>
           ))}
+          <button
+            type="button"
+            className="menu-item"
+            title="Logout and reset the IDE session"
+            onClick={handleLogout}
+          >Logout</button>
         </nav>
       </header>
+
+      {menuOpen && menuActions[activeMenu]?.length ? (
+        <div className="menu-dropdown">
+          {menuActions[activeMenu].map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              className="menu-dropdown-item"
+              disabled={action.disabled}
+              onClick={() => {
+                action.onClick()
+                setMenuOpen(false)
+              }}
+            >
+              <span>{action.label}</span>
+              {action.shortcut ? <span className="shortcut-pill">{action.shortcut}</span> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       <section className="menu-content-card" aria-label="Menu section content">
         <h2>{activeMenu}</h2>
@@ -723,6 +1155,22 @@ function App() {
             <li key={item}>{item}</li>
           ))}
         </ul>
+        {menuActions[activeMenu]?.length ? (
+          <div className="menu-action-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+            {menuActions[activeMenu].map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                className="menu-item"
+                disabled={action.disabled}
+                onClick={action.onClick}
+              >
+                <span>{action.label}</span>
+                {action.shortcut ? <span className="shortcut-pill">{action.shortcut}</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </section>
 
       <div className="workspace-shell">
@@ -748,10 +1196,7 @@ function App() {
               <FileTree nodes={tree} selectedPath={selectedNode?.path || ''} onSelect={selectNode} />
             </div>
 
-            <div className="feature-note">
-              <h3>Status</h3>
-              <p>{status}</p>
-            </div>
+            
 
             <article className="assistant-card issue-card left-debugger-card">
               <h3>AI Debugger</h3>
@@ -787,6 +1232,7 @@ function App() {
               <button type="button" disabled={isRunning} onClick={runCode}>
                 {isRunning ? 'Running...' : 'Run'}
               </button>
+              <button type="button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? 'Light' : 'Dark'} Theme</button>
             </div>
 
             <article className="editor-card">
@@ -798,11 +1244,43 @@ function App() {
                 </ol>
                 <textarea
                   className="code-input"
+                  ref={codeEditorRef}
                   value={code}
                   onChange={(event) => setCode(event.target.value)}
                   placeholder="Select or create a file to start coding..."
                   spellCheck="false"
                 />
+              </div>
+            </article>
+
+            <article className="assistant-card issue-card">
+              <h3>Snippets</h3>
+              <div className="assistant-action-row">
+                {snippets.map((s) => (
+                  <div key={s.id} style={{ marginBottom: 8 }}>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <strong style={{ flex: 1 }}>{s.title}</strong>
+                      <button type="button" onClick={() => {
+                        const editor = codeEditorRef.current
+                        if (editor && typeof editor.selectionStart === 'number') {
+                          const start = editor.selectionStart
+                          const end = editor.selectionEnd
+                          const before = code.slice(0, start)
+                          const after = code.slice(end)
+                          const inserted = s.code
+                          const newCode = `${before}${inserted}${after}`
+                          setCode(newCode)
+                          // place cursor after inserted snippet
+                          setTimeout(() => {
+                            try { editor.selectionStart = editor.selectionEnd = start + inserted.length } catch {}
+                          }, 0)
+                        } else {
+                          setCode((prev) => prev + '\n' + s.code)
+                        }
+                      }}>Insert</button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </article>
           </section>
@@ -883,9 +1361,25 @@ function App() {
 
             <article className="assistant-card issue-card">
               <h3>AI Code Assistant</h3>
-              <button type="button" disabled={isExplaining} onClick={explainCodeWithAI}>
-                {isExplaining ? 'Explaining...' : 'Explain Code'}
-              </button>
+              <label className="input-label">Explain any code (paste here or use Editor Code)</label>
+              <textarea
+                className="explain-input"
+                value={explainInput}
+                onChange={(e) => setExplainInput(e.target.value)}
+                placeholder="Paste any code here to get an explanation (or click Use Editor Code)."
+                rows={6}
+              />
+              <div className="assistant-action-row">
+                <select value={explainLang} onChange={(e) => setExplainLang(e.target.value)}>
+                  {languageOptions.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
+                  ))}
+                </select>
+                <button type="button" onClick={() => setExplainInput(code)}>Use Editor Code</button>
+                <button type="button" disabled={isExplaining} onClick={explainCodeWithAI}>
+                  {isExplaining ? 'Explaining...' : 'Explain Code'}
+                </button>
+              </div>
               <pre className="output-box advice-box">{codeExplanation}</pre>
             </article>
           </aside>
@@ -897,6 +1391,58 @@ function App() {
         <span>{language}</span>
         <span>{status}</span>
       </footer>
+
+      {commandPaletteOpen ? (
+        <div className="command-palette-backdrop" onClick={() => setCommandPaletteOpen(false)}>
+          <div className="command-palette" onClick={(e) => e.stopPropagation()}>
+            <div className="command-palette-head">
+              <span>Command Palette</span>
+              <button type="button" className="menu-item" onClick={() => setCommandPaletteOpen(false)}>Esc</button>
+            </div>
+            <input
+              ref={commandInputRef}
+              className="command-input"
+              placeholder="Type a command... (Ctrl+Shift+P)"
+              value={commandQuery}
+              onChange={(e) => setCommandQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setCommandPaletteOpen(false)
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  const first = filteredCommands.find((cmd) => !cmd.disabled)
+                  if (first) {
+                    first.onClick()
+                    setCommandPaletteOpen(false)
+                  }
+                }
+              }}
+            />
+            <div className="command-list">
+              {filteredCommands.map((cmd) => (
+                <button
+                  key={`${cmd.menu}-${cmd.label}`}
+                  type="button"
+                  className="command-item"
+                  disabled={cmd.disabled}
+                  onClick={() => {
+                    cmd.onClick()
+                    setCommandPaletteOpen(false)
+                  }}
+                >
+                  <div className="command-main">
+                    <span className="command-label">{cmd.label}</span>
+                    <span className="command-menu">{cmd.menu}</span>
+                  </div>
+                  {cmd.shortcut ? <span className="shortcut-pill">{cmd.shortcut}</span> : null}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }
