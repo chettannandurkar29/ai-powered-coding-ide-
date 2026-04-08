@@ -168,6 +168,7 @@ function App() {
   const [authEmail, setAuthEmail] = useState('')
   const [authPassword, setAuthPassword] = useState('')
   const [authName, setAuthName] = useState('')
+  const [googleSdkReady, setGoogleSdkReady] = useState(() => Boolean(window.google?.accounts?.id))
   const [lastSignedInUser, setLastSignedInUser] = useState(() => {
     try {
       const stored = localStorage.getItem('lastSignedInUser')
@@ -206,12 +207,17 @@ function App() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
+  const [searchPanelOpen, setSearchPanelOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchMatches, setSearchMatches] = useState([])
+  const [searchMatchIndex, setSearchMatchIndex] = useState(0)
 
   const recognitionRef = useRef(null)
   const lastSavedContentRef = useRef('')
   const autosaveTimerRef = useRef(null)
   const codeEditorRef = useRef(null)
   const commandInputRef = useRef(null)
+  const searchInputRef = useRef(null)
   const [theme, setTheme] = useState(localStorage.getItem('theme') || 'dark')
 
   const snippets = [
@@ -290,6 +296,56 @@ function App() {
       localStorage.setItem('user', JSON.stringify(user))
     } catch {}
   }, [user])
+
+  useEffect(() => {
+    if (window.google?.accounts?.id) {
+      setGoogleSdkReady(true)
+      return
+    }
+
+    let attempts = 0
+    const intervalId = window.setInterval(() => {
+      attempts += 1
+      if (window.google?.accounts?.id) {
+        setGoogleSdkReady(true)
+        window.clearInterval(intervalId)
+      } else if (attempts >= 40) {
+        window.clearInterval(intervalId)
+      }
+    }, 250)
+
+    return () => {
+      window.clearInterval(intervalId)
+    }
+  }, [])
+
+  useEffect(() => {
+    // Initialize Google Sign-In
+    if (authToken || !googleSdkReady) {
+      return
+    }
+
+    const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
+    if (!googleClientId) {
+      return
+    }
+
+    window.google.accounts.id.initialize({
+      client_id: googleClientId,
+      callback: handleGoogleLogin,
+    })
+
+    const buttonElement = document.getElementById('google_signin_button')
+    if (buttonElement) {
+      buttonElement.innerHTML = ''
+      window.google.accounts.id.renderButton(buttonElement, {
+        type: 'standard',
+        size: 'large',
+        theme: 'dark',
+        text: 'signin_with',
+      })
+    }
+  }, [authToken, googleSdkReady])
 
   async function apiRequest(url, options = {}) {
     const headers = new Headers(options.headers || {})
@@ -388,6 +444,69 @@ function App() {
       setStatus(error.message)
     } finally {
       setAuthLoading(false)
+    }
+  }
+
+  async function handleGoogleLogin(response) {
+    setAuthError('')
+    setAuthLoading(true)
+    try {
+      const idToken = response.credential
+      if (!idToken) {
+        throw new Error('Google authentication failed: No credential received')
+      }
+
+      // Call the backend to verify and login with Google
+      const backendResponse = await fetch('/api/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      })
+
+      const data = await backendResponse.json()
+
+      if (!backendResponse.ok) {
+        throw new Error(data.error || 'Google authentication failed')
+      }
+
+      // Set auth token and user data
+      setAuthToken(data.token)
+      setUser({
+        name: data.user?.name || '',
+        email: data.user?.email || '',
+        picture: data.user?.picture || '',
+      })
+
+      const lastUser = {
+        name: data.user?.name || '',
+        email: data.user?.email || '',
+      }
+      setLastSignedInUser(lastUser)
+      try { localStorage.setItem('lastSignedInUser', JSON.stringify(lastUser)) } catch {}
+
+      setStatus('Signed in with Google')
+      await fetchTree()
+    } catch (error) {
+      setAuthError(error.message)
+      setStatus(error.message)
+      console.error('Google login error:', error)
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  function handleGoogleLoginClick() {
+    setAuthError('')
+
+    if (!googleSdkReady || !window.google?.accounts?.id) {
+      setAuthError('Google Sign-In abhi load ho raha hai, 1-2 second baad phir try karein.')
+      return
+    }
+
+    try {
+      window.google.accounts.id.prompt()
+    } catch {
+      setAuthError('Google Sign-In open nahi hua. Page refresh karke dobara try karein.')
     }
   }
 
@@ -976,6 +1095,13 @@ function App() {
         return
       }
 
+      if (event.ctrlKey && !event.shiftKey && key === 'f') {
+        event.preventDefault()
+        setSearchPanelOpen(true)
+        setStatus('Search opened. Type query to find matching lines.')
+        return
+      }
+
       if (event.ctrlKey && !event.shiftKey && key === 's') {
         event.preventDefault()
         saveCurrentFile()
@@ -1005,6 +1131,94 @@ function App() {
       }, 10)
     }
   }, [commandPaletteOpen])
+
+  useEffect(() => {
+    if (searchPanelOpen && searchInputRef.current) {
+      setTimeout(() => {
+        try { searchInputRef.current.focus() } catch {}
+      }, 10)
+    }
+  }, [searchPanelOpen])
+
+  useEffect(() => {
+    const query = searchQuery.trim().toLowerCase()
+    if (!query) {
+      setSearchMatches([])
+      setSearchMatchIndex(0)
+      return
+    }
+
+    const lines = code.split('\n')
+    const matches = []
+    let globalOffset = 0
+
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+      const lineText = lines[lineIndex]
+      const lowerLine = lineText.toLowerCase()
+      let fromIndex = 0
+
+      while (true) {
+        const foundAt = lowerLine.indexOf(query, fromIndex)
+        if (foundAt < 0) {
+          break
+        }
+
+        matches.push({
+          lineNumber: lineIndex + 1,
+          startIndex: globalOffset + foundAt,
+          endIndex: globalOffset + foundAt + query.length,
+        })
+
+        fromIndex = foundAt + Math.max(query.length, 1)
+      }
+
+      globalOffset += lineText.length + 1
+    }
+
+    setSearchMatches(matches)
+    setSearchMatchIndex(0)
+  }, [searchQuery, code])
+
+  useEffect(() => {
+    if (!searchPanelOpen || !searchMatches.length) {
+      return
+    }
+
+    const editor = codeEditorRef.current
+    const match = searchMatches[searchMatchIndex]
+    if (!editor || !match) {
+      return
+    }
+
+    editor.focus()
+    try {
+      editor.setSelectionRange(match.startIndex, match.endIndex)
+    } catch {}
+    setStatus(`Found at line ${match.lineNumber}`)
+  }, [searchPanelOpen, searchMatches, searchMatchIndex])
+
+  function goToSearchMatch(direction) {
+    if (!searchMatches.length) {
+      return
+    }
+
+    const delta = direction === 'prev' ? -1 : 1
+    const nextIndex = (searchMatchIndex + delta + searchMatches.length) % searchMatches.length
+    setSearchMatchIndex(nextIndex)
+  }
+
+  function handleSearchKeyDown(event) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setSearchPanelOpen(false)
+      return
+    }
+
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      goToSearchMatch(event.shiftKey ? 'prev' : 'next')
+    }
+  }
 
   
 
@@ -1083,6 +1297,31 @@ function App() {
             onClick={handleAuthSubmit}
           >
             {authLoading ? 'Working...' : authMode === 'signup' ? 'Create account' : 'Login'}
+          </button>
+
+          <div style={{ display: 'flex', gap: 10, margin: '12px 0', alignItems: 'center' }}>
+            <div style={{ flex: 1, height: '1px', background: '#b8c3e0', opacity: 0.3 }} />
+            <span style={{ color: '#b8c3e0', fontSize: '12px' }}>OR</span>
+            <div style={{ flex: 1, height: '1px', background: '#b8c3e0', opacity: 0.3 }} />
+          </div>
+
+          <div
+            id="google_signin_button"
+            style={{
+              display: 'flex',
+              justifyContent: 'center',
+              marginBottom: '12px',
+            }}
+          />
+
+          <button
+            type="button"
+            className="menu-item"
+            disabled={authLoading}
+            onClick={handleGoogleLoginClick}
+            style={{ marginBottom: '12px' }}
+          >
+            Continue with Google
           </button>
 
           {authError ? <p style={{ color: '#ffb4b4' }}>{authError}</p> : null}
@@ -1176,7 +1415,17 @@ function App() {
       <div className="workspace-shell">
         <aside className="activity-bar" aria-label="Activity bar">
           <button type="button" className="activity-btn active" title="Explorer">≡</button>
-          <button type="button" className="activity-btn" title="Search">⌕</button>
+          <button
+            type="button"
+            className={`activity-btn ${searchPanelOpen ? 'active' : ''}`}
+            title="Search"
+            onClick={() => {
+              setSearchPanelOpen(true)
+              setStatus('Search opened. Type query to find matching lines.')
+            }}
+          >
+            ⌕
+          </button>
           <button type="button" className="activity-btn" title="Source Control">⑂</button>
           <button type="button" className="activity-btn" title="Run and Debug">▷</button>
           <button type="button" className="activity-btn" title="Extensions">◫</button>
@@ -1234,6 +1483,37 @@ function App() {
               </button>
               <button type="button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? 'Light' : 'Dark'} Theme</button>
             </div>
+
+            {searchPanelOpen ? (
+              <div className="search-panel">
+                <input
+                  ref={searchInputRef}
+                  className="search-input"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  onKeyDown={handleSearchKeyDown}
+                  placeholder="Search in current file (Ctrl+F)"
+                />
+                <span className="search-meta">
+                  {searchMatches.length
+                    ? `${searchMatchIndex + 1}/${searchMatches.length} · line ${searchMatches[searchMatchIndex]?.lineNumber || '-'}`
+                    : 'No match'}
+                </span>
+                <button type="button" onClick={() => goToSearchMatch('prev')} disabled={!searchMatches.length}>Prev</button>
+                <button type="button" onClick={() => goToSearchMatch('next')} disabled={!searchMatches.length}>Next</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchPanelOpen(false)
+                    setSearchQuery('')
+                    setSearchMatches([])
+                    setSearchMatchIndex(0)
+                  }}
+                >
+                  Close
+                </button>
+              </div>
+            ) : null}
 
             <article className="editor-card">
               <div className="code-grid">

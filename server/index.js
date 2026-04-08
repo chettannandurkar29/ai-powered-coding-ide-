@@ -5,17 +5,22 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { OAuth2Client } from 'google-auth-library'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 // removed Google auth, JWT session handling and cookie-parser
 
-dotenv.config()
-dotenv.config({ path: path.resolve(process.cwd(), 'server', '.env') })
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url))
+const PROJECT_ROOT = path.resolve(SERVER_DIR, '..')
+
+// Load root .env first, then optional server/.env without overriding existing values.
+dotenv.config({ path: path.resolve(PROJECT_ROOT, '.env') })
+dotenv.config({ path: path.resolve(SERVER_DIR, '.env') })
 
 const app = express()
 const PORT = Number(process.env.PORT) || 4000
-const WORKSPACE_ROOT = path.resolve(process.cwd(), 'workspace-files')
+const WORKSPACE_ROOT = path.resolve(PROJECT_ROOT, 'workspace-files')
 const RUNNER_ROOT = path.resolve(WORKSPACE_ROOT, '.runner')
 const EXTERNAL_EXECUTOR_URL = process.env.EXTERNAL_EXECUTOR_URL || 'https://emkc.org/api/v2/piston/execute'
 const EXTERNAL_RUNTIMES_URL = process.env.EXTERNAL_RUNTIMES_URL || 'https://emkc.org/api/v2/piston/runtimes'
@@ -27,7 +32,7 @@ const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || ''
 const GITHUB_REDIRECT_URI = process.env.GITHUB_REDIRECT_URI || `http://localhost:${PORT}/api/auth/github/callback`
 const FRONTEND_ORIGIN = process.env.FRONTEND_ORIGIN || 'http://localhost:5173'
 const APP_JWT_SECRET = process.env.APP_JWT_SECRET || 'change-me'
-const USERS_DB_PATH = process.env.USERS_DB_PATH || path.join(process.cwd(), 'server', 'data', 'users.json')
+const USERS_DB_PATH = process.env.USERS_DB_PATH || path.join(SERVER_DIR, 'data', 'users.json')
 // Authentication is disabled by default. To enforce auth, set AUTH_REQUIRED=true explicitly.
 const AUTH_REQUIRED = false
 
@@ -773,7 +778,7 @@ async function generateAssistantReply({ apiKey, message, language, code }) {
     if (!response.ok) {
       return {
         success: true,
-        reply: `Mainne suna: ${message}. AI service issue aaya, lekin aap ka next command bol sakte ho.`,
+        reply: `Mainne suna: ${message}. AI service abhi unavailable hai, lekin main basic guidance de sakta hoon. Aap code run/debug command bol sakte ho.`,
       }
     }
 
@@ -796,10 +801,12 @@ async function generateAssistantReply({ apiKey, message, language, code }) {
 }
 
 async function generateDebugSuggestion({ apiKey, language, code, errorOutput }) {
+  const fallbackSuggestion = generateOfflineDebugSuggestion({ language, errorOutput, code })
+
   if (!apiKey) {
     return {
       success: true,
-      suggestion: generateOfflineDebugSuggestion({ language, errorOutput, code }),
+      suggestion: fallbackSuggestion,
     }
   }
 
@@ -836,8 +843,8 @@ async function generateDebugSuggestion({ apiKey, language, code, errorOutput }) 
 
     if (!response.ok) {
       return {
-        success: false,
-        suggestion: data.error?.message || data.message || 'AI debug request failed.',
+        success: true,
+        suggestion: `${fallbackSuggestion}\n\nNote: AI debug service unavailable right now. Showing local debug help.`,
       }
     }
 
@@ -845,54 +852,58 @@ async function generateDebugSuggestion({ apiKey, language, code, errorOutput }) 
 
     if (!suggestion) {
       return {
-        success: false,
-        suggestion: 'AI response was empty. Try again with full error output.',
+        success: true,
+        suggestion: `${fallbackSuggestion}\n\nNote: AI response was empty, so local debug help is shown.`,
       }
     }
 
     return { success: true, suggestion }
   } catch (error) {
     return {
-      success: false,
-      suggestion: `AI debug service unavailable: ${error.message}`,
+      success: true,
+      suggestion: `${fallbackSuggestion}\n\nNote: AI debug service unavailable (${error.message}). Showing local debug help.`,
     }
   }
 }
 
-async function generateCodeExplanation({ apiKey, language, code }) {
-  if (!apiKey) {
-          return {
-            success: true,
-            explanation: generateLocalExplanation({ language, code }),
-          }
-  function generateLocalExplanation({ language, code }) {
-    const lines = String(code || '').split('\n').map((l) => l.trim()).filter(Boolean)
-    const lc = lines.length
-    const first = lines[0] || ''
-    const lang = String(language || '').toLowerCase()
+function generateLocalExplanation({ language, code }) {
+  const source = String(code || '')
+  const lines = source.split('\n').map((l) => l.trim()).filter(Boolean)
+  const lineCount = lines.length
+  const firstLine = lines[0] || ''
+  const lang = String(language || '').toLowerCase()
 
-    if (lang === 'python') {
-      const funcs = (code.match(/\bdef\s+\w+/g) || []).length
-      const imports = (code.match(/^import |^from /gm) || []).length
-      return `Language: python\nLines: ${lc}\nFunctions: ${funcs}\nImports: ${imports}\nFirst line: ${first}\n\nSummary: This Python snippet defines ${funcs} function(s) and ${imports} import(s).`}
-
-    if (lang === 'javascript' || lang === 'js' || lang === 'jsx' || lang === 'typescript' || lang === 'ts') {
-      const funcs = (code.match(/function\s+\w+\s*\(|=>/g) || []).length
-      const logs = (code.match(/console\.log\(/g) || []).length
-      const imports = (code.match(/\b(import |require\()/g) || []).length
-      return `Language: ${lang}\nLines: ${lc}\nFunctions/arrow usage: ${funcs}\nConsole logs: ${logs}\nImports/Requires: ${imports}\nFirst line: ${first}\n\nSummary: This ${lang} code appears to ${logs ? 'log output' : 'perform computations'}.`}
-
-    if (lang === 'html') {
-      const tags = Math.min(10, (code.match(/<[^>]+>/g) || []).length)
-      return `Language: html\nLines: ${lc}\nTag count (sample): ${tags}\nFirst line: ${first}\n\nSummary: This looks like HTML markup; open in a browser to preview.`}
-
-    if (lang === 'cpp' || lang === 'c++') {
-      const includes = (code.match(/#include/g) || []).length
-      return `Language: cpp\nLines: ${lc}\nIncludes: ${includes}\nFirst line: ${first}\n\nSummary: C/C++ code that may need compilation.`}
-
-    // Generic fallback
-    return `Language: ${lang || 'unknown'}\nLines: ${lc}\nFirst line: ${first}\n\nSummary: Basic static summary generated locally. For deeper explanations, set AI_API_KEY in the server environment.`
+  if (lang === 'python') {
+    const funcs = (source.match(/\bdef\s+\w+/g) || []).length
+    const imports = (source.match(/^import |^from /gm) || []).length
+    return `Language: python\nLines: ${lineCount}\nFunctions: ${funcs}\nImports: ${imports}\nFirst line: ${firstLine}\n\nSummary: This Python snippet defines ${funcs} function(s) and ${imports} import(s).`
   }
+
+  if (lang === 'javascript' || lang === 'js' || lang === 'jsx' || lang === 'typescript' || lang === 'ts') {
+    const funcs = (source.match(/function\s+\w+\s*\(|=>/g) || []).length
+    const logs = (source.match(/console\.log\(/g) || []).length
+    const imports = (source.match(/\b(import |require\()/g) || []).length
+    return `Language: ${lang}\nLines: ${lineCount}\nFunctions/arrow usage: ${funcs}\nConsole logs: ${logs}\nImports/Requires: ${imports}\nFirst line: ${firstLine}\n\nSummary: This ${lang} code appears to ${logs ? 'log output' : 'perform computations'}.`
+  }
+
+  if (lang === 'html') {
+    const tags = Math.min(10, (source.match(/<[^>]+>/g) || []).length)
+    return `Language: html\nLines: ${lineCount}\nTag count (sample): ${tags}\nFirst line: ${firstLine}\n\nSummary: This looks like HTML markup; open in a browser to preview.`
+  }
+
+  if (lang === 'cpp' || lang === 'c++') {
+    const includes = (source.match(/#include/g) || []).length
+    return `Language: cpp\nLines: ${lineCount}\nIncludes: ${includes}\nFirst line: ${firstLine}\n\nSummary: C/C++ code that may need compilation.`
+  }
+
+  return `Language: ${lang || 'unknown'}\nLines: ${lineCount}\nFirst line: ${firstLine}\n\nSummary: Basic static summary generated locally. For deeper explanations, set AI_API_KEY in the server environment.`
+}
+
+async function generateCodeExplanation({ apiKey, language, code }) {
+  const fallback = generateLocalExplanation({ language, code })
+
+  if (!apiKey) {
+    return { success: true, explanation: fallback }
   }
 
   const systemPrompt =
@@ -926,25 +937,24 @@ async function generateCodeExplanation({ apiKey, language, code }) {
 
     if (!response.ok) {
       return {
-        success: false,
-        explanation: data.error?.message || data.message || 'AI explanation request failed.',
+        success: true,
+        explanation: `${fallback}\n\nNote: AI service response unavailable right now. Showing local explanation.`,
       }
     }
 
     const explanation = data.choices?.[0]?.message?.content?.trim()
-
     if (!explanation) {
       return {
-        success: false,
-        explanation: 'AI response was empty. Try again with complete code.',
+        success: true,
+        explanation: `${fallback}\n\nNote: AI response was empty, so local explanation shown.`,
       }
     }
 
     return { success: true, explanation }
   } catch (error) {
     return {
-      success: false,
-      explanation: `AI explanation service unavailable: ${error.message}`,
+      success: true,
+      explanation: `${fallback}\n\nNote: AI explanation service unavailable (${error.message}). Showing local explanation.`,
     }
   }
 }

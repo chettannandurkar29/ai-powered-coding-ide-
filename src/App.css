@@ -382,6 +382,34 @@ body.light .code-input {
   padding: 7px;
 }
 
+.search-panel {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto auto auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid #8a8bff4f;
+  background: linear-gradient(120deg, #1a2546, #15203f);
+}
+
+.search-input {
+  width: 100%;
+  border: 1px solid #5e82cf8a;
+  border-radius: 8px;
+  background: #101735;
+  color: #e5ecff;
+  padding: 8px 10px;
+  font-size: 0.84rem;
+}
+
+.search-meta {
+  font-size: 0.78rem;
+  color: #b8cbf2;
+  white-space: nowrap;
+}
+
 .editor-card {
   margin-top: 10px;
   border: 1px solid #6f8cd446;
@@ -703,6 +731,230 @@ body.light .code-input {
   border-radius: 50%;
 }
 
+/* Visual refresh: aurora style look with warm-cool contrast */
+:root {
+  --ui-bg-1: #08141f;
+  --ui-bg-2: #0d1f2b;
+  --ui-bg-3: #162c3a;
+  --ui-surface: #112230cc;
+  --ui-surface-strong: #0d1d29f0;
+  --ui-border: #9dd6ff33;
+  --ui-text: #eaf6ff;
+  --ui-muted: #b8d3e4;
+  --ui-accent: #10b981;
+  --ui-accent-2: #ff8a3d;
+  --ui-accent-soft: #10b98133;
+}
+
+.app-shell {
+  position: relative;
+  background:
+    radial-gradient(1000px 560px at -12% -18%, #10b9812b 0%, transparent 58%),
+    radial-gradient(900px 520px at 115% -12%, #ff8a3d36 0%, transparent 62%),
+    radial-gradient(780px 480px at 52% 112%, #23c2ff20 0%, transparent 66%),
+    linear-gradient(180deg, var(--ui-bg-1) 0%, var(--ui-bg-2) 52%, var(--ui-bg-3) 100%);
+}
+
+.app-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(#ffffff08 1px, transparent 1px),
+    linear-gradient(90deg, #ffffff08 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: radial-gradient(circle at 50% 35%, #000000f2, transparent 85%);
+  z-index: 0;
+}
+
+.window-bar,
+.menu-content-card,
+.activity-bar,
+.status-bar,
+.glass-card,
+.menu-dropdown,
+.command-palette {
+  position: relative;
+  z-index: 1;
+}
+
+.window-bar,
+.menu-content-card,
+.activity-bar,
+.status-bar,
+.menu-dropdown {
+  border: 1px solid var(--ui-border);
+  background: linear-gradient(165deg, #112637d9 0%, #0c1a25eb 100%);
+  backdrop-filter: blur(12px);
+}
+
+.glass-card {
+  border: 1px solid #9ed8ff3b;
+  background: linear-gradient(165deg, #132b3de3 0%, #0d1b29f5 82%);
+  box-shadow: inset 0 1px 0 #d9f3ff2b, 0 16px 40px #03121d80;
+}
+
+.brand-mark {
+  background: linear-gradient(145deg, #19c37d 0%, #1db7a7 48%, #ff8a3d 100%);
+  box-shadow: 0 18px 34px #05131f85;
+}
+
+.menu-item,
+.action-row button,
+.editor-toolbar button,
+.assistant-card button,
+.command-item,
+.menu-dropdown-item {
+  border: 1px solid #7fc2df70;
+  background: linear-gradient(155deg, #17445d 0%, #12384d 100%);
+  color: var(--ui-text);
+  transition: transform 160ms ease, box-shadow 160ms ease, background 180ms ease;
+}
+
+.menu-item:hover,
+.action-row button:hover,
+.editor-toolbar button:hover,
+.assistant-card button:hover,
+.command-item:hover:not(:disabled),
+.menu-dropdown-item:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: linear-gradient(155deg, #1d5a78 0%, #174b64 100%);
+  box-shadow: 0 10px 24px #03213080;
+}
+
+.menu-item.active {
+  background: linear-gradient(145deg, var(--ui-accent) 0%, #0ea371 70%, #0d8f89 100%);
+  border-color: #b7f6dd99;
+  color: #06281e;
+  font-weight: 700;
+}
+
+.panel-head {
+  background: linear-gradient(145deg, #183a50 0%, #143245 100%);
+  color: #bde6f7;
+  border: 1px solid #91cbe44d;
+}
+
+.tab {
+  background: linear-gradient(145deg, #14546f 0%, #0f4359 100%);
+  border: 1px solid #8ec5de57;
+}
+
+.editor-toolbar,
+.editor-card,
+.line-numbers,
+.code-input,
+.key-input,
+.stdin-input,
+.voice-locale-select,
+.command-input,
+.voice-status,
+.mic-permission {
+  border-color: #8ac7e34f;
+  background-color: var(--ui-surface-strong);
+  color: var(--ui-text);
+}
+
+.line-numbers {
+  color: #77a9c3;
+}
+
+.code-input,
+.output-box {
+  color: #dcf3ff;
+}
+
+.feature-note,
+.assistant-card {
+  border: 1px solid #9ad3ef40;
+  background: linear-gradient(145deg, #123448b8 0%, #0e2636cf 100%);
+}
+
+.feature-note h3,
+.assistant-card h3,
+.menu-content-card h2 {
+  color: var(--ui-accent-2);
+}
+
+.tree-node:hover,
+.tree-node.active {
+  background: linear-gradient(145deg, #1c4f6a 0%, #153f56 100%);
+}
+
+.user-pill {
+  border-color: #a6f4d099;
+  background: linear-gradient(145deg, #104132 0%, #0f3545 100%);
+  color: #dfffee;
+}
+
+.command-palette-backdrop {
+  background: #020d14b8;
+}
+
+.command-palette {
+  border-color: #95d2ec70;
+  background: linear-gradient(165deg, #112435f7 0%, #0a1a28fb 100%);
+}
+
+.status-bar {
+  color: var(--ui-muted);
+}
+
+.workspace-shell,
+.window-bar,
+.menu-content-card,
+.glass-card,
+.status-bar {
+  animation: riseIn 420ms ease both;
+}
+
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+body.light .app-shell {
+  background:
+    radial-gradient(1000px 560px at -10% -20%, #16a34a24 0%, transparent 58%),
+    radial-gradient(900px 520px at 108% -12%, #f9731626 0%, transparent 60%),
+    linear-gradient(180deg, #f8fffd 0%, #eaf6ff 58%, #deeffc 100%);
+}
+
+body.light .window-bar,
+body.light .menu-content-card,
+body.light .activity-bar,
+body.light .status-bar,
+body.light .glass-card,
+body.light .menu-dropdown,
+body.light .editor-toolbar,
+body.light .editor-card,
+body.light .line-numbers,
+body.light .code-input {
+  background: linear-gradient(165deg, #ffffffed 0%, #eef8ffed 100%);
+  color: #103246;
+  border-color: #7cc0de55;
+}
+
+body.light .menu-item,
+body.light .action-row button,
+body.light .editor-toolbar button,
+body.light .assistant-card button {
+  background: linear-gradient(145deg, #dafff2 0%, #b7eef8 100%);
+  border-color: #67b7d988;
+  color: #0f3550;
+}
+
+body.light .menu-item.active {
+  color: #0a3528;
+}
+
 @media (max-width: 1180px) {
   .workspace-shell {
     grid-template-columns: 1fr;
@@ -748,6 +1000,10 @@ body.light .code-input {
 
   .editor-toolbar {
     flex-wrap: wrap;
+  }
+
+  .search-panel {
+    grid-template-columns: 1fr 1fr;
   }
 
   .action-row {
