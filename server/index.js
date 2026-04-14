@@ -702,11 +702,125 @@ function extractApiKey(req) {
   return keyFromHeader || keyFromBody || process.env.AI_API_KEY || ''
 }
 
+function detectAiProvider() {
+  const url = String(AI_BASE_URL || '').toLowerCase()
+
+  if (url.includes('anthropic.com')) {
+    return 'anthropic'
+  }
+
+  return 'openai-compatible'
+}
+
+async function parseJsonResponse(response) {
+  const raw = await response.text()
+
+  if (!raw) {
+    return {}
+  }
+
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return { raw }
+  }
+}
+
+function buildAiRequest({ apiKey, systemPrompt, userPrompt, temperature }) {
+  const provider = detectAiProvider()
+
+  if (provider === 'anthropic') {
+    return {
+      provider,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: {
+        model: AI_MODEL,
+        max_tokens: 1024,
+        temperature,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userPrompt }],
+      },
+    }
+  }
+
+  return {
+    provider,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: {
+      model: AI_MODEL,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      temperature,
+    },
+  }
+}
+
+function extractAiText(data, provider) {
+  if (provider === 'anthropic') {
+    const parts = Array.isArray(data?.content) ? data.content : []
+    return parts
+      .filter((item) => item?.type === 'text' && typeof item?.text === 'string')
+      .map((item) => item.text.trim())
+      .filter(Boolean)
+      .join('\n')
+      .trim()
+  }
+
+  return data?.choices?.[0]?.message?.content?.trim() || ''
+}
+
+function extractAiError(data) {
+  if (typeof data?.error === 'string') {
+    return data.error
+  }
+
+  if (typeof data?.error?.message === 'string') {
+    return data.error.message
+  }
+
+  if (typeof data?.message === 'string') {
+    return data.message
+  }
+
+  if (typeof data?.raw === 'string') {
+    return data.raw
+  }
+
+  return ''
+}
+
+async function requestAiCompletion({ apiKey, systemPrompt, userPrompt, temperature = 0.2 }) {
+  const requestConfig = buildAiRequest({ apiKey, systemPrompt, userPrompt, temperature })
+  const response = await fetch(AI_BASE_URL, {
+    method: 'POST',
+    headers: requestConfig.headers,
+    body: JSON.stringify(requestConfig.body),
+  })
+  const data = await parseJsonResponse(response)
+
+  return {
+    ok: response.ok,
+    provider: requestConfig.provider,
+    status: response.status,
+    text: extractAiText(data, requestConfig.provider),
+    error: extractAiError(data),
+  }
+}
+
 function generateOfflineDebugSuggestion({ language, errorOutput = '' }) {
   const lower = errorOutput.toLowerCase()
   const steps = [
     `Language: ${language}`,
-    'AI key is not configured, so this is a local debug suggestion.',
+    'AI service is currently using local fallback help.',
   ]
 
   if (lower.includes('syntaxerror') || lower.includes('syntax error')) {
@@ -725,16 +839,38 @@ function generateOfflineDebugSuggestion({ language, errorOutput = '' }) {
     steps.push('Execution timeout: reduce heavy loops or wait for input only when stdin is provided.')
   }
 
-  steps.push('If needed, set AI_API_KEY to get deeper AI debugging suggestions.')
+  steps.push('Set AI_API_KEY on the backend to enable deeper AI debugging when credits and billing are active.')
   return steps.join('\n- ').replace('\n- Language', 'Language')
 }
 
 function generateOfflineExplanation({ language }) {
   return [
     `Language: ${language}`,
-    'AI key is not configured, so detailed AI explanation is unavailable right now.',
-    'Set AI_API_KEY in backend environment to enable full code explanation.',
+    'AI service is currently using a local explanation fallback.',
+    'Set AI_API_KEY in the backend and make sure provider billing is active to enable full AI explanations.',
   ].join('\n')
+}
+
+function classifyAiFailure(errorMessage = '') {
+  const message = String(errorMessage || '').toLowerCase()
+
+  if (!message) {
+    return 'unknown'
+  }
+
+  if (message.includes('credit balance is too low') || message.includes('billing') || message.includes('purchase credits')) {
+    return 'billing'
+  }
+
+  if (message.includes('invalid x-api-key') || message.includes('invalid api key') || message.includes('authentication')) {
+    return 'auth'
+  }
+
+  if (message.includes('rate limit') || message.includes('too many requests')) {
+    return 'rate_limit'
+  }
+
+  return 'unknown'
 }
 
 async function generateAssistantReply({ apiKey, message, language, code }) {
@@ -757,32 +893,21 @@ async function generateAssistantReply({ apiKey, message, language, code }) {
   ].join('\n\n')
 
   try {
-    const response = await fetch(AI_BASE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: AI_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.4,
-      }),
+    const aiResult = await requestAiCompletion({
+      apiKey,
+      systemPrompt,
+      userPrompt,
+      temperature: 0.4,
     })
 
-    const data = await response.json()
-
-    if (!response.ok) {
+    if (!aiResult.ok) {
       return {
         success: true,
-        reply: `Mainne suna: ${message}. AI service abhi unavailable hai, lekin main basic guidance de sakta hoon. Aap code run/debug command bol sakte ho.`,
+        reply: `Mainne suna: ${message}. AI service abhi unavailable hai, lekin main basic guidance de sakta hoon. Aap code run/debug command bol sakte ho. ${aiResult.error ? `Reason: ${aiResult.error}` : ''}`.trim(),
       }
     }
 
-    const reply = data.choices?.[0]?.message?.content?.trim()
+    const reply = aiResult.text
 
     if (!reply) {
       return {
@@ -807,6 +932,13 @@ async function generateDebugSuggestion({ apiKey, language, code, errorOutput }) 
     return {
       success: true,
       suggestion: fallbackSuggestion,
+      ai: {
+        configured: false,
+        available: false,
+        provider: detectAiProvider(),
+        reason: 'missing_key',
+        message: 'AI_API_KEY is not configured on the backend.',
+      },
     }
   }
 
@@ -823,32 +955,29 @@ async function generateDebugSuggestion({ apiKey, language, code, errorOutput }) 
   ].join('\n\n')
 
   try {
-    const response = await fetch(AI_BASE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: AI_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.2,
-      }),
+    const aiResult = await requestAiCompletion({
+      apiKey,
+      systemPrompt,
+      userPrompt,
+      temperature: 0.2,
     })
 
-    const data = await response.json()
-
-    if (!response.ok) {
+    if (!aiResult.ok) {
+      const failureReason = classifyAiFailure(aiResult.error)
       return {
         success: true,
-        suggestion: `${fallbackSuggestion}\n\nNote: AI debug service unavailable right now. Showing local debug help.`,
+        suggestion: `${fallbackSuggestion}\n\nNote: AI debug service unavailable right now.${aiResult.error ? ` ${aiResult.error}` : ''} Showing local debug help.`,
+        ai: {
+          configured: true,
+          available: false,
+          provider: aiResult.provider,
+          reason: failureReason,
+          message: aiResult.error || 'AI request failed.',
+        },
       }
     }
 
-    const suggestion = data.choices?.[0]?.message?.content?.trim()
+    const suggestion = aiResult.text
 
     if (!suggestion) {
       return {
@@ -857,11 +986,28 @@ async function generateDebugSuggestion({ apiKey, language, code, errorOutput }) 
       }
     }
 
-    return { success: true, suggestion }
+    return {
+      success: true,
+      suggestion,
+      ai: {
+        configured: true,
+        available: true,
+        provider: aiResult.provider,
+        reason: 'ok',
+        message: '',
+      },
+    }
   } catch (error) {
     return {
       success: true,
       suggestion: `${fallbackSuggestion}\n\nNote: AI debug service unavailable (${error.message}). Showing local debug help.`,
+      ai: {
+        configured: true,
+        available: false,
+        provider: detectAiProvider(),
+        reason: 'network',
+        message: error.message || 'Network error while contacting AI provider.',
+      },
     }
   }
 }
@@ -903,7 +1049,17 @@ async function generateCodeExplanation({ apiKey, language, code }) {
   const fallback = generateLocalExplanation({ language, code })
 
   if (!apiKey) {
-    return { success: true, explanation: fallback }
+    return {
+      success: true,
+      explanation: fallback,
+      ai: {
+        configured: false,
+        available: false,
+        provider: detectAiProvider(),
+        reason: 'missing_key',
+        message: 'AI_API_KEY is not configured on the backend.',
+      },
+    }
   }
 
   const systemPrompt =
@@ -917,32 +1073,29 @@ async function generateCodeExplanation({ apiKey, language, code }) {
   ].join('\n\n')
 
   try {
-    const response = await fetch(AI_BASE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: AI_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.2,
-      }),
+    const aiResult = await requestAiCompletion({
+      apiKey,
+      systemPrompt,
+      userPrompt,
+      temperature: 0.2,
     })
 
-    const data = await response.json()
-
-    if (!response.ok) {
+    if (!aiResult.ok) {
+      const failureReason = classifyAiFailure(aiResult.error)
       return {
         success: true,
-        explanation: `${fallback}\n\nNote: AI service response unavailable right now. Showing local explanation.`,
+        explanation: `${fallback}\n\nNote: AI service response unavailable right now.${aiResult.error ? ` ${aiResult.error}` : ''} Showing local explanation.`,
+        ai: {
+          configured: true,
+          available: false,
+          provider: aiResult.provider,
+          reason: failureReason,
+          message: aiResult.error || 'AI request failed.',
+        },
       }
     }
 
-    const explanation = data.choices?.[0]?.message?.content?.trim()
+    const explanation = aiResult.text
     if (!explanation) {
       return {
         success: true,
@@ -950,17 +1103,45 @@ async function generateCodeExplanation({ apiKey, language, code }) {
       }
     }
 
-    return { success: true, explanation }
+    return {
+      success: true,
+      explanation,
+      ai: {
+        configured: true,
+        available: true,
+        provider: aiResult.provider,
+        reason: 'ok',
+        message: '',
+      },
+    }
   } catch (error) {
     return {
       success: true,
       explanation: `${fallback}\n\nNote: AI explanation service unavailable (${error.message}). Showing local explanation.`,
+      ai: {
+        configured: true,
+        available: false,
+        provider: detectAiProvider(),
+        reason: 'network',
+        message: error.message || 'Network error while contacting AI provider.',
+      },
     }
   }
 }
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true })
+})
+
+app.get('/api/ai/status', (_req, res) => {
+  const apiKey = process.env.AI_API_KEY || ''
+  res.json({
+    configured: Boolean(apiKey),
+    provider: detectAiProvider(),
+    model: AI_MODEL,
+    baseUrl: AI_BASE_URL,
+    keyPreview: apiKey ? `${apiKey.slice(0, 7)}...${apiKey.slice(-4)}` : '',
+  })
 })
 
 app.get('/api/auth/providers', (_req, res) => {

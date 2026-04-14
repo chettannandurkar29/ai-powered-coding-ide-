@@ -18,6 +18,13 @@ Create env variables in project root `.env` (recommended). Server also reads `se
 PORT=4000
 FRONTEND_ORIGIN=http://localhost:5173
 
+# AI provider
+# For Anthropic, keep the base URL below and use your Anthropic key in AI_API_KEY.
+# For OpenAI-compatible providers, set AI_BASE_URL to that provider's chat completions endpoint.
+AI_BASE_URL=https://api.anthropic.com/v1/messages
+AI_MODEL=claude-opus-4-1
+AI_API_KEY=<your-ai-api-key>
+
 # Google OAuth
 VITE_GOOGLE_CLIENT_ID=<your-google-client-id>
 GOOGLE_CLIENT_ID=<your-google-client-id>
@@ -31,6 +38,11 @@ GITHUB_CLIENT_SECRET=<your-github-client-secret>
 APP_JWT_SECRET=<set-a-strong-secret>
 USERS_DB_PATH=./server/data/users.json
 ```
+
+AI setup notes:
+1) If you use Anthropic, the backend now sends the correct `x-api-key` and `anthropic-version` headers automatically.
+2) If you use an OpenAI-compatible endpoint, keep `AI_API_KEY` and change `AI_BASE_URL` to that provider's chat completions URL.
+3) To verify the backend sees your key, open `http://localhost:4000/api/ai/status` after starting the server.
 
 Steps to obtain `GOOGLE_CLIENT_ID` / `VITE_GOOGLE_CLIENT_ID`:
 1) In Google Cloud Console, create an OAuth 2.0 Client ID (Web application).

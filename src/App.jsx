@@ -184,6 +184,7 @@ function App() {
   const [language, setLanguage] = useState('javascript')
   const [languageOptions, setLanguageOptions] = useState(defaultLanguageOptions)
   const [status, setStatus] = useState('Ready')
+  const [aiStatus, setAiStatus] = useState(null)
   const [output, setOutput] = useState('Program output will appear here.')
   const [executionInput, setExecutionInput] = useState('')
   const [htmlPreview, setHtmlPreview] = useState('')
@@ -363,6 +364,58 @@ function App() {
     return response
   }
 
+  function buildAiNotice(ai) {
+    if (!ai) {
+      return ''
+    }
+
+    if (ai.available) {
+      return `AI connected via ${ai.provider}.`
+    }
+
+    if (!ai.configured || ai.reason === 'missing_key') {
+      return 'AI key is missing on the backend. Add AI_API_KEY to .env and restart the server.'
+    }
+
+    if (ai.reason === 'billing') {
+      return `AI key is loaded, but ${ai.provider} billing or credits are not active. Add credits, then restart the backend.`
+    }
+
+    if (ai.reason === 'auth') {
+      return `AI key was sent, but ${ai.provider} rejected it. Check the key value and model name in .env.`
+    }
+
+    if (ai.reason === 'rate_limit') {
+      return `AI provider rate limit reached. Wait a bit and try again.`
+    }
+
+    if (ai.reason === 'network') {
+      return `Could not reach the AI provider. Check internet access and backend connectivity.`
+    }
+
+    return ai.message
+      ? `AI is unavailable: ${ai.message}`
+      : 'AI is unavailable right now. Local fallback help is being shown.'
+  }
+
+  async function refreshAiStatus() {
+    try {
+      const response = await fetch('/api/ai/status')
+      const data = await response.json()
+      if (!response.ok) {
+        return
+      }
+      setAiStatus({
+        ...data,
+        available: Boolean(data.configured),
+        reason: data.configured ? 'ok' : 'missing_key',
+        message: '',
+      })
+    } catch {
+      setAiStatus(null)
+    }
+  }
+
   async function handleLogout() {
     const lastUser = user?.email
       ? { name: user.name || 'Local User', email: user.email }
@@ -389,6 +442,7 @@ function App() {
     setHtmlPreview('')
     setDebugAdvice('AI debug suggestions will appear here when an error happens.')
     setCodeExplanation('Code explanation will appear here.')
+    setAiStatus(null)
     setExplainInput('')
     setExplainLang('javascript')
     setVoiceTranscript('No voice command captured yet.')
@@ -752,7 +806,8 @@ function App() {
       }
 
       setDebugAdvice(data.suggestion || 'No suggestion returned.')
-      setStatus(data.success ? 'AI debug suggestion ready' : 'AI debug unavailable')
+      setAiStatus(data.ai || null)
+      setStatus(data.success ? (buildAiNotice(data.ai) || 'AI debug suggestion ready') : 'AI debug unavailable')
     } catch (error) {
       setDebugAdvice(error.message)
       setStatus('AI debug failed')
@@ -780,7 +835,8 @@ function App() {
       }
 
       setCodeExplanation(data.explanation || 'No explanation returned.')
-      setStatus(data.success ? 'AI explanation ready' : 'AI explanation unavailable')
+      setAiStatus(data.ai || null)
+      setStatus(data.success ? (buildAiNotice(data.ai) || 'AI explanation ready') : 'AI explanation unavailable')
     } catch (error) {
       setCodeExplanation(error.message)
       setStatus('AI explanation failed')
@@ -1059,6 +1115,7 @@ function App() {
           }
         }
 
+        await refreshAiStatus()
         setStatus('Workspace loaded')
       } catch (error) {
         setStatus(error.message)
@@ -1449,6 +1506,11 @@ function App() {
 
             <article className="assistant-card issue-card left-debugger-card">
               <h3>AI Debugger</h3>
+              {aiStatus ? (
+                <div className={`ai-status-banner ${aiStatus.available ? 'ok' : 'warn'}`}>
+                  {buildAiNotice(aiStatus)}
+                </div>
+              ) : null}
               <div className="assistant-action-row">
                 <button type="button" disabled={isDebugging} onClick={() => debugWithAI()}>
                   {isDebugging ? 'Debugging...' : 'Debug With AI'}
@@ -1641,6 +1703,11 @@ function App() {
 
             <article className="assistant-card issue-card">
               <h3>AI Code Assistant</h3>
+              {aiStatus ? (
+                <div className={`ai-status-banner ${aiStatus.available ? 'ok' : 'warn'}`}>
+                  {buildAiNotice(aiStatus)}
+                </div>
+              ) : null}
               <label className="input-label">Explain any code (paste here or use Editor Code)</label>
               <textarea
                 className="explain-input"

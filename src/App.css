@@ -487,6 +487,27 @@ body.light .code-input {
   color: #ffbf88;
 }
 
+.ai-status-banner {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #5f7ec65f;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.ai-status-banner.ok {
+  background: #103628;
+  border-color: #3ccb8d66;
+  color: #dfffee;
+}
+
+.ai-status-banner.warn {
+  background: #3b2913;
+  border-color: #ffb36666;
+  color: #ffe7c9;
+}
+
 .command-palette-backdrop {
   position: fixed;
   inset: 0;
