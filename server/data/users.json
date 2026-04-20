@@ -14,5 +14,12 @@
     "passwordHash": "$2a$10$O7XmGefKUuEcbs8VQEP72em3pZQvErZDHz2IUonjSCvrd8/ZWuxyi",
     "provider": "local",
     "createdAt": 1775035210114
+  },
+  {
+    "id": "1776232885571-44u7tm",
+    "email": "pradneshsormare@gmail.com",
+    "name": "Pradnesh sormare",
+    "provider": "google",
+    "createdAt": 1776232885571
   }
 ]
